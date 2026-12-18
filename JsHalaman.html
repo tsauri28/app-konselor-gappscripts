@@ -1,0 +1,452 @@
+<script>
+/* ============================================================
+ *  HALAMAN KHUSUS — RUANG KONSELING
+ *  beranda · janji (jadwal) · sesi (catatan S-O-A-P) · klien (profil + riwayat)
+ *  · cari (pencarian riwayat) · laporan
+ * ============================================================ */
+(function () {
+'use strict';
+const { S, $, $$, esc, angka, tgl, hariIni, geserHari, ic, call, toast, openModal, konfirm, busy, nav, formModul, unduhCsv, isAdmin } = App;
+
+/* ---------- label & util ---------- */
+const JENIS = { intake: 'Asesmen awal', sesi: 'Sesi rutin', evaluasi: 'Evaluasi', tindak_lanjut: 'Tindak lanjut', darurat: 'Sesi darurat' };
+const MODAL = { tatap_muka: 'Tatap muka', daring: 'Daring', telepon: 'Telepon' };
+const RISIKO = { tidak_ada: 'Tidak ada', rendah: 'Rendah', sedang: 'Sedang', tinggi: 'Tinggi' };
+const KLS_RISIKO = { tidak_ada: 'b-mute', rendah: 'b-ok', sedang: 'b-warn', tinggi: 'b-bad' };
+const STATUS_J = { terjadwal: ['Terjadwal', 'b-pri'], selesai: ['Selesai', 'b-ok'], batal: ['Dibatalkan', 'b-mute'], tidak_hadir: ['Tidak hadir', 'b-bad'] };
+const STATUS_K = { aktif: ['Aktif', 'b-ok'], jeda: ['Jeda', 'b-warn'], selesai: ['Selesai', 'b-mute'] };
+const LAYANAN = { individu: 'Individu', pasangan: 'Pasangan', keluarga: 'Keluarga', anak_remaja: 'Anak & remaja', kelompok: 'Kelompok' };
+const HARI = ['Minggu', 'Senin', 'Selasa', 'Rabu', 'Kamis', 'Jumat', 'Sabtu'];
+
+const badgeR = r => r ? `<span class="badge ${KLS_RISIKO[r] || 'b-mute'}">Risiko ${esc((RISIKO[r] || r).toLowerCase())}</span>` : '';
+const badgeJ = st => `<span class="badge ${(STATUS_J[st] || [st, 'b-mute'])[1]}">${esc((STATUS_J[st] || [st])[0])}</span>`;
+const badgeK = st => `<span class="badge ${(STATUS_K[st] || [st, 'b-mute'])[1]}">${esc((STATUS_K[st] || [st])[0])}</span>`;
+const opt = (obj, sel, kosong) => (kosong ? `<option value="">${esc(kosong)}</option>` : '') + Object.keys(obj).map(k => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(obj[k])}</option>`).join('');
+const namaHari = iso => HARI[new Date(iso + 'T00:00:00').getDay()];
+const senin = iso => geserHari(iso, -((new Date(iso + 'T00:00:00').getDay() + 6) % 7));
+const menit = hhmm => { const m = String(hhmm || '').match(/^(\d{2}):(\d{2})/); return m ? +m[1] * 60 + +m[2] : 0; };
+const esRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const hl = (teks, tokens) => {
+  const h = esc(teks), t = (tokens || []).filter(Boolean);
+  if (!t.length) return h;
+  return h.replace(new RegExp('(' + t.map(x => esRe(esc(x))).join('|') + ')', 'gi'), '<mark>$1</mark>');
+};
+const moodTeks = (a, b) => (a === '' && b === '') ? '—' : `${a === '' ? '–' : a} → ${b === '' ? '–' : b}`;
+
+let terapisCache = null;
+const getTerapis = async () => terapisCache || (terapisCache = await call('terapis_list'));
+
+function cetakModal(m) {
+  m.el.setAttribute('data-cetak', '1');
+  document.body.classList.add('cetak-modal');
+  const bersih = () => { document.body.classList.remove('cetak-modal'); m.el.removeAttribute('data-cetak'); window.removeEventListener('afterprint', bersih); };
+  window.addEventListener('afterprint', bersih);
+  setTimeout(bersih, 4000);
+  window.print();
+}
+
+/* grafik batang dua seri. lbl(d, pendek) menentukan label sumbu & tooltip */
+const lblTgl = (d, pendek) => pendek ? String(d.tgl || d.tanggal).slice(8) : tgl(d.tgl || d.tanggal);
+const lblSesi = (d, pendek) => pendek ? 'S' + d.sesi_ke : tgl(d.tanggal) + ' · sesi ' + d.sesi_ke;
+function grafik(data, a, b, la, lb, lbl, tetap) {
+  const mx = tetap || Math.max(1, ...data.map(d => Math.max(Number(d[a]) || 0, Number(d[b]) || 0)));
+  const h = v => Math.round((Number(v) || 0) / mx * 128);
+  return `<div class="legend"><span><i style="background:var(--pri-d)"></i>${esc(la)}</span><span><i style="background:var(--pri-l);border:1px solid var(--pri)"></i>${esc(lb)}</span></div>
+    <div class="chart" role="img" aria-label="Grafik ${esc(la)} dan ${esc(lb)}">${data.map((d, i) => `<div class="col" title="${esc(lbl(d))}: ${esc(la)} ${d[a] === '' ? '–' : d[a]}, ${esc(lb)} ${d[b] === '' ? '–' : d[b]}"><div class="bars"><div class="bar a" style="height:${h(d[a])}px"></div><div class="bar b" style="height:${h(d[b])}px"></div></div><div class="lbl">${i % 2 && data.length > 10 ? '' : esc(lbl(d, true))}</div></div>`).join('')}</div>`;
+}
+
+const HERO_SVG = `<svg viewBox="0 0 640 400" preserveAspectRatio="xMidYMid slice" role="img" aria-label="Ilustrasi ruang konseling yang tenang"><rect width="640" height="400" style="fill:var(--pri-l)"/>
+<rect x="392" y="46" width="160" height="196" rx="12" style="fill:var(--pri-ll)"/><path d="M472 46v196M392 144h160" style="stroke:var(--pri)" stroke-width="5" fill="none"/>
+<circle cx="130" cy="92" r="34" style="fill:var(--pri-ll)"/><rect y="318" width="640" height="82" style="fill:var(--pri)" opacity=".35"/>
+<g><rect x="70" y="236" width="140" height="84" rx="22" style="fill:var(--pri-d)"/><rect x="52" y="264" width="38" height="56" rx="15" style="fill:var(--pri-dd)"/><rect x="190" y="264" width="38" height="56" rx="15" style="fill:var(--pri-dd)"/><rect x="92" y="204" width="96" height="60" rx="20" style="fill:var(--pri)"/></g>
+<g><rect x="340" y="236" width="140" height="84" rx="22" style="fill:var(--pri)"/><rect x="322" y="264" width="38" height="56" rx="15" style="fill:var(--pri-d)"/><rect x="460" y="264" width="38" height="56" rx="15" style="fill:var(--pri-d)"/><rect x="362" y="204" width="96" height="60" rx="20" style="fill:var(--pri-d)" opacity=".85"/></g>
+<g style="stroke:var(--pri-dd)" stroke-width="5" stroke-linecap="round"><path d="M246 300h70M254 300v22M308 300v22"/></g><rect x="262" y="284" width="26" height="16" rx="4" style="fill:var(--pri-d)"/>
+<g><rect x="548" y="284" width="44" height="42" rx="9" style="fill:var(--pri-d)"/><path d="M570 284c-34-22-40-58-14-82 6 30 14 52 14 82zM570 284c30-18 44-48 24-78-10 26-20 50-24 78z" style="fill:var(--pri)"/></g></svg>`;
+
+/* ============================================================
+ * BERANDA
+ * ============================================================ */
+App.halaman.beranda = async v => {
+  const d = await call('dashboard'), st = d.stats, H = S.app.hero || {};
+  const art = S.cfg.hero_media ? `<img data-media="${esc(S.cfg.hero_media)}" alt="" hidden>` : HERO_SVG;
+  const liKlien = (id, judul, sub, kanan) => `<div class="li" data-klien="${esc(id)}" style="cursor:pointer"><div><b>${esc(judul)}</b><small>${sub}</small></div><div style="text-align:right">${kanan || ''}</div></div>`;
+  const blok = [];
+  if (d.risiko.length) blok.push(`<div class="sub-h">Risiko sedang / tinggi pada sesi terakhir</div><div class="list">${d.risiko.map(r => liKlien(r.id_klien, r.nama, `${tgl(r.tanggal)} · ${esc(r.nama_terapis)}`, badgeR(r.tingkat))).join('')}</div>`);
+  if (d.belum_diproses.length) blok.push(`<div class="sub-h">Janji lewat yang belum diperbarui</div><div class="list">${d.belum_diproses.map(j => `<div class="li" data-janji="${esc(j.id_janji)}" style="cursor:pointer"><div><b>${esc(j.nama_klien)}</b><small>${tgl(j.tanggal)} ${esc(j.jam_mulai)} · tandai hadir (catat sesi) atau tidak hadir</small></div><div>${badgeJ(j.status)}</div></div>`).join('')}</div>`);
+  if (d.lama.length) blok.push(`<div class="sub-h">Aktif, tanpa sesi lebih dari ${angka(d.hari_tak_aktif)} hari</div><div class="list">${d.lama.map(r => liKlien(r.id_klien, r.nama, r.terakhir ? 'Sesi terakhir ' + tgl(r.terakhir) : 'Belum pernah ada sesi', `<span class="badge b-warn">${angka(r.hari)} hari</span>`)).join('')}</div>`);
+  if (d.tanpa_consent.length) blok.push(`<div class="sub-h">Belum ada informed consent</div><div class="list">${d.tanpa_consent.map(r => liKlien(r.id_klien, r.nama, 'Lengkapi sebelum sesi dicatat', '<span class="badge b-warn">Consent</span>')).join('')}</div>`);
+
+  v.innerHTML = `<section class="hero"><div><h1>${esc(H.judul || S.brand.nama)}</h1><p class="lead">${esc(H.lead || S.brand.tagline || '')}</p>
+    <div class="cta"><button class="btn btn-primary" id="cs" type="button">${ic('book')} Catat Sesi</button><button class="btn btn-ghost" id="jj" type="button">${ic('calendar')} Jadwalkan Janji</button></div>
+    <div class="stats"><div><b>${angka(st.klien_aktif)}</b><span>Klien Aktif</span></div><div><b>${angka(st.sesi_bulan)}</b><span>Sesi Bulan Ini</span></div><div><b>${angka(st.janji_hari_ini)}</b><span>Janji Hari Ini</span></div></div></div>
+    <div class="art">${art}</div></section>
+    <section class="sec"><div class="sec-h"><div><h3>Jadwal Hari Ini</h3><p>${namaHari(hariIni())}, ${tgl(hariIni())}</p></div><button class="btn btn-line btn-sm" id="lj" type="button">Lihat jadwal</button></div>
+    <div class="card">${d.hari_ini.length ? `<div class="list">${d.hari_ini.map(j => `<div class="li"><div><b>${esc(j.jam_mulai)}–${esc(j.jam_selesai)} · ${esc(j.nama_klien)}</b><small>${esc(j.jenis_label)} · ${esc(j.modalitas_label)} · ${esc(j.nama_terapis)}</small></div><div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end">${badgeJ(j.status)}${j.status === 'terjadwal' ? `<button class="btn btn-primary btn-sm" data-cs="${esc(j.id_janji)}" type="button">Catat sesi</button>` : ''}<button class="btn btn-line btn-sm" data-janji="${esc(j.id_janji)}" type="button">Detail</button></div></div>`).join('')}</div>` : '<div class="empty">Tidak ada janji hari ini. Klik “Jadwalkan Janji” untuk membuat jadwal baru.</div>'}</div></section>
+    <section class="sec"><div class="cards4">
+      <div class="card kpi"><small>Janji 7 hari ke depan</small><b>${angka(st.janji_7hari)}</b></div>
+      <div class="card kpi"><small>Klien baru bulan ini</small><b>${angka(st.klien_baru_bulan)}</b></div>
+      <div class="card kpi"><small>Kehadiran 30 hari</small><b>${st.kehadiran30 === null ? '—' : st.kehadiran30 + '%'}</b></div>
+      <div class="card kpi ${d.belum_diproses.length ? 'warn' : ''}"><small>Janji belum diperbarui</small><b>${angka(d.belum_diproses.length)}</b></div></div></section>
+    <section class="sec"><div class="two">
+      <div class="card"><h4>Sesi 14 hari terakhir</h4>${grafik(d.tren, 'sesi', 'absen', 'Sesi tercatat', 'Batal / tidak hadir', lblTgl)}</div>
+      <div class="card"><h4>Perlu perhatian</h4>${blok.length ? blok.join('') : '<div class="empty">Tidak ada yang mendesak. Semua klien terpantau. 🌿</div>'}</div></div></section>
+    <section class="sec" style="padding-bottom:48px"><div class="card"><h4>Catatan sesi terbaru</h4>${d.terbaru.length ? `<div class="list">${d.terbaru.map(x => `<div class="li" data-sesi="${esc(x.id_sesi)}" style="cursor:pointer"><div><b>${esc(x.nama_klien)} · sesi ke-${x.sesi_ke}</b><small>${tgl(x.tanggal)} · ${esc(x.jenis_label)} · ${esc(x.nama_terapis)}${x.tema ? ' · ' + esc(x.tema) : ''}</small></div><div style="text-align:right">${badgeR(x.tingkat_risiko === 'tidak_ada' ? '' : x.tingkat_risiko)}<small>mood ${esc(moodTeks(x.mood_awal, x.mood_akhir))}</small></div></div>`).join('')}</div>` : '<div class="empty">Belum ada catatan sesi.</div>'}</div></section>`;
+
+  const segar = () => nav('beranda');
+  $('#cs', v).onclick = () => formSesi({ after: segar });
+  $('#jj', v).onclick = () => formJanji({ after: segar });
+  $('#lj', v).onclick = () => nav('janji');
+  $$('[data-klien]', v).forEach(el => el.onclick = () => profilKlien(el.dataset.klien));
+  $$('[data-sesi]', v).forEach(el => el.onclick = () => detailSesi(el.dataset.sesi, segar));
+  $$('[data-janji]', v).forEach(el => el.onclick = e => { e.stopPropagation(); const j = d.hari_ini.concat(d.belum_diproses).find(x => x.id_janji === el.dataset.janji); if (j) detailJanji(j, segar); });
+  $$('[data-cs]', v).forEach(el => el.onclick = () => { const j = d.hari_ini.find(x => x.id_janji === el.dataset.cs); formSesi({ id_klien: j.id_klien, janji: j, after: segar }); });
+};
+
+/* ============================================================
+ * JADWAL (JANJI TEMU)
+ * ============================================================ */
+App.halaman.janji = async v => {
+  let mode = 'agenda', dari = hariIni(), sampai = geserHari(hariIni(), 30), minggu = senin(hariIni()), status = 'semua', ter = '', data = [];
+  const T = await getTerapis();
+  const jamAwal = Math.floor(menit(S.cfg.jam_buka || '08:00') / 60), jamAkhir = Math.max(jamAwal + 1, Math.ceil(menit(S.cfg.jam_tutup || '20:00') / 60));
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Jadwal Janji Temu</h2><p class="sub">Jam praktik ${esc(S.cfg.jam_buka)}–${esc(S.cfg.jam_tutup)}. Bentrok jadwal terapis dan klien ditolak otomatis.</p></div><button class="btn btn-primary" id="add" type="button">${ic('plus')} Janji Baru</button></div>
+    <div class="tabs" id="tb"><button type="button" data-m="agenda" class="on">Agenda</button><button type="button" data-m="minggu">Mingguan</button></div>
+    <div class="bar" id="kontrol"></div><div id="isi"></div></div>`;
+  const reload = async () => {
+    const r = mode === 'agenda' ? [dari, sampai] : [minggu, geserHari(minggu, 6)];
+    try { data = await call('janji_list', { dari: r[0], sampai: r[1], terapis: ter }); } catch (e) { $('#isi', v).innerHTML = `<div class="alert">${esc(e.message)}</div>`; return; }
+    gambar();
+  };
+  const kontrol = () => {
+    const pilTer = `<select id="ter" aria-label="Filter terapis"><option value="">Semua terapis</option>${T.map(t => `<option value="${esc(t.username)}" ${t.username === ter ? 'selected' : ''}>${esc(t.nama)}</option>`).join('')}</select>`;
+    $('#kontrol', v).innerHTML = (mode === 'agenda'
+      ? `<input type="date" id="d1" value="${dari}" aria-label="Dari tanggal"><input type="date" id="d2" value="${sampai}" aria-label="Sampai tanggal">`
+      : `<button class="btn btn-line btn-sm" id="pm" type="button">${ic('l', 14)}</button><b id="jm" style="min-width:210px;text-align:center"></b><button class="btn btn-line btn-sm" id="nm" type="button">${ic('r', 14)}</button><button class="btn btn-ghost btn-sm" id="ini" type="button">Minggu ini</button>`)
+      + pilTer + `<div class="chips" id="ch"></div>`;
+    $('#ter', v).onchange = e => { ter = e.target.value; reload(); };
+    if (mode === 'agenda') {
+      $('#d1', v).onchange = e => { dari = e.target.value || dari; reload(); };
+      $('#d2', v).onchange = e => { sampai = e.target.value || sampai; reload(); };
+    } else {
+      $('#pm', v).onclick = () => { minggu = geserHari(minggu, -7); reload(); };
+      $('#nm', v).onclick = () => { minggu = geserHari(minggu, 7); reload(); };
+      $('#ini', v).onclick = () => { minggu = senin(hariIni()); reload(); };
+    }
+  };
+  const gambar = () => {
+    const cnt = k => k === 'semua' ? data.length : data.filter(j => j.status === k).length;
+    $('#ch', v).innerHTML = ['semua', 'terjadwal', 'selesai', 'batal', 'tidak_hadir'].map(k => `<button class="chip ${k === status ? 'on' : ''}" data-f="${k}" type="button">${k === 'semua' ? 'Semua' : STATUS_J[k][0]} (${cnt(k)})</button>`).join('');
+    $$('#ch .chip', v).forEach(c => c.onclick = () => { status = c.dataset.f; gambar(); });
+    const L = data.filter(j => status === 'semua' || j.status === status);
+    if (mode === 'agenda') {
+      const grup = {}; L.forEach(j => (grup[j.tanggal] = grup[j.tanggal] || []).push(j));
+      $('#isi', v).innerHTML = L.length ? Object.keys(grup).sort().map(t => `<div class="card" style="margin-bottom:12px"><h4>${namaHari(t)}, ${tgl(t)} ${t === hariIni() ? '<span class="badge b-pri">Hari ini</span>' : ''}</h4><div class="list">${grup[t].map(j => `<div class="li" data-id="${esc(j.id_janji)}" style="cursor:pointer"><div><b>${esc(j.jam_mulai)}–${esc(j.jam_selesai)} · ${esc(j.nama_klien)}</b><small>${esc(j.jenis_label)} · ${esc(j.modalitas_label)} · ${esc(j.nama_terapis)}${j.catatan ? ' · ' + esc(j.catatan) : ''}</small></div><div style="text-align:right">${badgeJ(j.status)}${j.terlewat ? '<small>perlu diperbarui</small>' : ''}</div></div>`).join('')}</div></div>`).join('') : '<div class="empty">Tidak ada janji pada rentang ini. Klik “Janji Baru” untuk menjadwalkan.</div>';
+    } else {
+      $('#jm', v).textContent = `${tgl(minggu)} – ${tgl(geserHari(minggu, 6))}`;
+      const hr = [0, 1, 2, 3, 4, 5, 6].map(i => geserHari(minggu, i));
+      let baris = '';
+      for (let h = jamAwal; h < jamAkhir; h++) {
+        baris += `<tr><td class="jamcol">${String(h).padStart(2, '0')}:00</td>${hr.map(t => `<td class="slot" data-slot="${t}|${String(h).padStart(2, '0')}:00">${L.filter(j => j.tanggal === t && Math.floor(menit(j.jam_mulai) / 60) === h).map(j => `<button type="button" class="jd ${esc(j.status)}" data-id="${esc(j.id_janji)}" title="${esc(j.nama_klien)} · ${esc(j.jenis_label)} · ${esc(j.nama_terapis)}">${esc(j.jam_mulai)} ${esc(j.nama_klien)}</button>`).join('')}</td>`).join('')}</tr>`;
+      }
+      $('#isi', v).innerHTML = `<div class="tblwrap"><table class="tbl week"><thead><tr><th class="jamcol"></th>${hr.map(t => `<th class="${t === hariIni() ? 'today' : ''}">${namaHari(t).slice(0, 3)} ${+t.slice(8)}</th>`).join('')}</tr></thead><tbody>${baris}</tbody></table></div><p class="sub" style="margin-top:10px">Klik sel kosong untuk membuat janji pada jam tersebut.</p>`;
+      $$('#isi [data-slot]', v).forEach(td => td.onclick = e => { if (e.target.closest('[data-id]')) return; const [t, j] = td.dataset.slot.split('|'); if (t < hariIni()) return toast('Tanggal sudah lewat.', 'err'); formJanji({ tanggal: t, jam_mulai: j, after: reload }); });
+    }
+    $$('#isi [data-id]', v).forEach(el => el.onclick = e => { e.stopPropagation(); detailJanji(data.find(j => j.id_janji === el.dataset.id), reload); });
+  };
+  $$('#tb button', v).forEach(b => b.onclick = () => { mode = b.dataset.m; $$('#tb button', v).forEach(x => x.classList.toggle('on', x === b)); kontrol(); reload(); });
+  $('#add', v).onclick = () => formJanji({ after: reload });
+  kontrol(); await reload();
+};
+
+function detailJanji(j, after) {
+  const saya = isAdmin() || j.terapis === S.user.username;
+  const m = openModal({ title: `Janji ${j.id_janji}`, html: `<div class="kv"><div><small>Klien</small><b>${esc(j.nama_klien)}</b></div><div><small>Status</small>${badgeJ(j.status)}</div>
+    <div><small>Waktu</small><b>${namaHari(j.tanggal)}, ${tgl(j.tanggal)} · ${esc(j.jam_mulai)}–${esc(j.jam_selesai)}</b></div><div><small>Terapis</small><b>${esc(j.nama_terapis)}</b></div>
+    <div><small>Jenis</small><b>${esc(j.jenis_label)}</b></div><div><small>Modalitas</small><b>${esc(j.modalitas_label)}</b></div>
+    ${j.catatan ? `<div style="grid-column:1/-1"><small>Catatan</small>${esc(j.catatan)}</div>` : ''}${j.alasan_batal ? `<div style="grid-column:1/-1"><small>Alasan</small>${esc(j.alasan_batal)}</div>` : ''}</div>
+    ${j.terlewat ? '<div class="note">Janji ini sudah lewat dan belum diproses. Catat sesi bila klien hadir, atau tandai tidak hadir / batal.</div>' : ''}
+    <div class="mfoot" style="flex-wrap:wrap"><button type="button" class="btn btn-ghost" id="pk">Profil klien</button><span class="sp"></span>
+    ${j.status === 'terjadwal' ? `<button type="button" class="btn btn-line" id="ub">Ubah jadwal</button><button type="button" class="btn btn-line" id="th">Tidak hadir</button><button type="button" class="btn btn-line" id="bt">Batalkan</button>${saya ? '<button type="button" class="btn btn-primary" id="cs">Catat sesi</button>' : ''}` : (j.id_sesi ? '<button type="button" class="btn btn-primary" id="ls">Lihat catatan sesi</button>' : '')}
+    </div>` });
+  const on = (id, fn) => { const el = m.$(id); if (el) el.onclick = fn; };
+  on('#pk', () => { m.close(); profilKlien(j.id_klien); });
+  on('#ub', () => { m.close(); formJanji({ janji: j, after }); });
+  on('#cs', () => { m.close(); formSesi({ id_klien: j.id_klien, janji: j, after }); });
+  on('#ls', () => { m.close(); detailSesi(j.id_sesi, after); });
+  on('#bt', () => alasan(j, 'batal', after, m));
+  on('#th', () => alasan(j, 'tidak_hadir', after, m));
+}
+
+function alasan(j, ke, after, induk) {
+  const m = openModal({ title: ke === 'batal' ? 'Batalkan janji' : 'Tandai tidak hadir', html: `<form id="f" class="stack"><p>${esc(j.nama_klien)} · ${tgl(j.tanggal)} ${esc(j.jam_mulai)}</p>
+    <label class="field"><span>Alasan <em>(opsional)</em></span><textarea name="alasan" maxlength="200" rows="3"></textarea></label>
+    <div class="mfoot"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Kembali</button><button class="btn btn-danger">Simpan</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      await busy($('.btn-danger', m.el), () => call('janji_status', { id_janji: j.id_janji, ke, alasan: e.target.alasan.value }));
+      m.close(); if (induk) induk.close(); toast(ke === 'batal' ? 'Janji dibatalkan.' : 'Ditandai tidak hadir.', 'ok'); after && after();
+    } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+async function formJanji(o) {
+  o = o || {};
+  let res, T;
+  try { [res, T] = await Promise.all([call('data_list', { modul: 'klien' }), getTerapis()]); } catch (e) { return toast(e.message, 'err'); }
+  const J = o.janji || null, edit = !!J;
+  const klien = res.rows.filter(k => k.status !== 'selesai' || (edit && k.id_klien === J.id_klien) || k.id_klien === o.id_klien).sort((a, b) => a.nama < b.nama ? -1 : 1);
+  const idk = edit ? J.id_klien : (o.id_klien || '');
+  const x = edit ? J : { tanggal: o.tanggal || hariIni(), jam_mulai: o.jam_mulai || '09:00', durasi_menit: Number(S.cfg.durasi_bawaan) || 50, jenis: 'sesi', modalitas: 'tatap_muka', terapis: S.user.username, catatan: '' };
+  const m = openModal({ title: edit ? 'Ubah janji temu' : 'Janji temu baru', wide: true, html: `<form id="f" class="form2">
+    <label class="field full"><span>Klien *</span><select id="k" ${edit ? 'disabled' : 'required'}><option value="">— pilih klien —</option>${klien.map(k => `<option value="${esc(k.id_klien)}" ${k.id_klien === idk ? 'selected' : ''}>${esc(k.nama)} · ${esc(LAYANAN[k.jenis_layanan] || '')}</option>`).join('')}</select></label>
+    <label class="field"><span>Terapis</span><select name="terapis">${T.map(t => `<option value="${esc(t.username)}" ${t.username === x.terapis ? 'selected' : ''}>${esc(t.nama)}</option>`).join('')}</select></label>
+    <label class="field"><span>Tanggal *</span><input type="date" name="tanggal" value="${esc(x.tanggal)}" min="${hariIni()}" required></label>
+    <label class="field"><span>Jam mulai *</span><input type="time" name="jam_mulai" value="${esc(x.jam_mulai)}" required><small>Jam praktik ${esc(S.cfg.jam_buka)}–${esc(S.cfg.jam_tutup)}</small></label>
+    <label class="field"><span>Durasi (menit)</span><input type="number" name="durasi_menit" min="5" max="480" value="${esc(x.durasi_menit)}"></label>
+    <label class="field"><span>Jenis sesi</span><select name="jenis">${opt(JENIS, x.jenis)}</select></label>
+    <label class="field"><span>Modalitas</span><select name="modalitas">${opt(MODAL, x.modalitas)}</select></label>
+    <label class="field full"><span>Catatan <em>(opsional)</em></span><input name="catatan" maxlength="300" value="${esc(x.catatan)}" placeholder="Mis. membawa hasil tes, sesi lanjutan topik tertentu"></label>
+    <div class="mfoot full" style="grid-column:1/-1"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">${edit ? 'Simpan Perubahan' : 'Simpan Janji'}</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const f = App.fdata(e.target), idKlien = edit ? J.id_klien : m.$('#k').value;
+    try {
+      await busy($('.btn-primary', m.el), () => call('janji_simpan', Object.assign({}, f, { id_janji: edit ? J.id_janji : '', id_klien: idKlien })));
+      m.close(); toast(edit ? 'Janji diperbarui.' : 'Janji temu tersimpan.', 'ok'); o.after && o.after();
+    } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * CATATAN SESI
+ * ============================================================ */
+App.halaman.sesi = async v => {
+  let dari = geserHari(hariIni(), -90), sampai = hariIni(), idk = '', rk = '', q = '', data = [];
+  const kl = await call('data_list', { modul: 'klien' });
+  const klien = kl.rows.slice().sort((a, b) => a.nama < b.nama ? -1 : 1);
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Catatan Sesi</h2><p class="sub" id="cnt">Catatan terstruktur S-O-A-P. ${S.cfg.batasi_catatan === 'ya' ? 'Isi catatan hanya terbuka bagi terapis pencatat dan admin.' : ''}</p></div><button class="btn btn-primary" id="add" type="button">${ic('plus')} Catat Sesi</button></div>
+    <div class="bar"><input type="date" id="d1" value="${dari}" aria-label="Dari tanggal"><input type="date" id="d2" value="${sampai}" aria-label="Sampai tanggal">
+    <select id="kl" aria-label="Filter klien"><option value="">Semua klien</option>${klien.map(k => `<option value="${esc(k.id_klien)}">${esc(k.nama)}</option>`).join('')}</select>
+    <select id="rk" aria-label="Filter risiko"><option value="">Semua tingkat risiko</option>${opt(RISIKO, '')}</select>
+    <input type="search" id="q" placeholder="Cari nama, tema, jenis…" aria-label="Cari catatan"></div><div id="tb"></div></div>`;
+  const draw = () => {
+    const t = q.toLowerCase();
+    const L = data.filter(x => !t || [x.nama_klien, x.tema, x.jenis_label, x.nama_terapis, x.id_sesi].join(' ').toLowerCase().includes(t));
+    $('#tb', v).innerHTML = L.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>Tanggal</th><th>Klien</th><th>Jenis</th><th>Terapis</th><th>Mood</th><th>Risiko</th><th></th></tr></thead><tbody>${L.map(x => `<tr><td style="white-space:nowrap">${tgl(x.tanggal)}<small>${esc(x.jam_mulai)} · ${angka(x.durasi_menit)} mnt</small></td><td><b>${esc(x.nama_klien)}</b><small>sesi ke-${x.sesi_ke}${x.tema ? ' · ' + esc(x.tema) : ''}</small></td><td>${esc(x.jenis_label)}<small>${esc(x.modalitas_label)}</small></td><td>${esc(x.nama_terapis)}${x.terkunci ? '<small>🔒 terkunci</small>' : ''}</td><td style="white-space:nowrap">${x.terkunci ? '<span class="muted">—</span>' : esc(moodTeks(x.mood_awal, x.mood_akhir))}</td><td>${badgeR(x.tingkat_risiko)}</td><td class="act"><button class="btn btn-line btn-sm" data-id="${esc(x.id_sesi)}" type="button">Buka</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="empty">Tidak ada catatan sesi pada filter ini. Klik “Catat Sesi” untuk menulis catatan baru.</div>';
+    $$('#tb [data-id]', v).forEach(b => b.onclick = () => detailSesi(b.dataset.id, reload));
+  };
+  const reload = async () => {
+    try { data = await call('sesi_list', { dari, sampai, id_klien: idk, risiko: rk }); } catch (e) { $('#tb', v).innerHTML = `<div class="alert">${esc(e.message)}</div>`; return; }
+    draw();
+  };
+  $('#q', v).oninput = e => { q = e.target.value; draw(); };
+  $('#d1', v).onchange = e => { dari = e.target.value; reload(); };
+  $('#d2', v).onchange = e => { sampai = e.target.value; reload(); };
+  $('#kl', v).onchange = e => { idk = e.target.value; reload(); };
+  $('#rk', v).onchange = e => { rk = e.target.value; reload(); };
+  $('#add', v).onclick = () => formSesi({ after: reload });
+  await reload();
+};
+
+async function detailSesi(id, after) {
+  let x;
+  try { x = await call('sesi_get', { id_sesi: id }); } catch (e) { return toast(e.message, 'err'); }
+  const blok = (judul, teks) => teks ? `<div><h5>${esc(judul)}</h5><p>${esc(teks)}</p></div>` : '';
+  const m = openModal({ title: `${x.nama_klien} · sesi ke-${x.sesi_ke}`, wide: true, html: `<div class="kv"><div><small>Tanggal & jam</small><b>${namaHari(x.tanggal)}, ${tgl(x.tanggal)} · ${esc(x.jam_mulai)} (${angka(x.durasi_menit)} menit)</b></div><div><small>Terapis</small><b>${esc(x.nama_terapis)}</b></div>
+    <div><small>Jenis · modalitas</small><b>${esc(x.jenis_label)} · ${esc(x.modalitas_label)}</b></div><div><small>Mood (1–10)</small><b>${x.terkunci ? '—' : esc(moodTeks(x.mood_awal, x.mood_akhir))}</b></div>
+    <div><small>Tingkat risiko</small>${badgeR(x.tingkat_risiko) || '—'}</div><div><small>Tema</small><b>${x.tema ? esc(x.tema) : '—'}</b></div></div>
+    ${x.terkunci ? `<div class="note">🔒 Isi catatan hanya dapat dibuka oleh ${esc(x.nama_terapis)} dan admin.</div>` : `<div class="soap">${blok('S · Subjektif', x.subjektif)}${blok('O · Objektif', x.objektif)}${blok('A · Asesmen', x.asesmen)}${blok('P · Rencana', x.rencana)}${blok('Tugas rumah', x.tugas_rumah)}</div>`}
+    <div class="mfoot"><button type="button" class="btn btn-ghost" id="pk">Profil klien</button><span class="sp"></span>${x.terkunci ? '' : '<button type="button" class="btn btn-line" id="pr">Cetak</button>'}${x.bisa_ubah && !x.terkunci ? '<button type="button" class="btn btn-primary" id="ub">Ubah catatan</button>' : ''}</div>` });
+  const on = (s, fn) => { const el = m.$(s); if (el) el.onclick = fn; };
+  on('#pk', () => { m.close(); profilKlien(x.id_klien); });
+  on('#pr', () => cetakModal(m));
+  on('#ub', () => { m.close(); formSesi({ sesi: x, after }); });
+}
+
+async function formSesi(o) {
+  o = o || {};
+  let res;
+  try { res = await call('data_list', { modul: 'klien' }); } catch (e) { return toast(e.message, 'err'); }
+  const edit = !!o.sesi, J = o.janji || null, s0 = o.sesi || {};
+  const idk = edit ? s0.id_klien : (o.id_klien || '');
+  const klien = res.rows.filter(k => k.status !== 'selesai' || k.id_klien === idk).sort((a, b) => a.nama < b.nama ? -1 : 1);
+  const x = edit ? s0 : { tanggal: J && J.tanggal < hariIni() ? J.tanggal : hariIni(), jam_mulai: J ? J.jam_mulai : '', durasi_menit: J ? J.durasi_menit : (Number(S.cfg.durasi_bawaan) || 50), jenis: J ? J.jenis : 'sesi', modalitas: J ? J.modalitas : 'tatap_muka', tingkat_risiko: 'tidak_ada', mood_awal: '', mood_akhir: '', tema: '' };
+  const mood = sel => '<option value="">—</option>' + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(n => `<option value="${n}" ${String(sel) === String(n) ? 'selected' : ''}>${n}</option>`).join('');
+  const ta = (k, judul, ket, baris) => `<label class="field full"><span>${esc(judul)} <em>${esc(ket)}</em></span><textarea name="${k}" rows="${baris || 4}" maxlength="3000">${esc(x[k] || '')}</textarea></label>`;
+  const m = openModal({ title: edit ? 'Ubah catatan sesi' : 'Catat sesi', wide: true, html: `<form id="f" class="form2">
+    <label class="field full"><span>Klien *</span><select id="k" ${idk ? 'disabled' : 'required'}><option value="">— pilih klien —</option>${klien.map(k => `<option value="${esc(k.id_klien)}" ${k.id_klien === idk ? 'selected' : ''}>${esc(k.nama)}${k.terkunci ? ' 🔒' : ''}</option>`).join('')}</select></label>
+    <div id="info" style="grid-column:1/-1"></div>
+    <label class="field"><span>Tanggal *</span><input type="date" name="tanggal" value="${esc(x.tanggal)}" max="${hariIni()}" required></label>
+    <label class="field"><span>Jam mulai *</span><input type="time" name="jam_mulai" value="${esc(x.jam_mulai)}" required></label>
+    <label class="field"><span>Durasi (menit)</span><input type="number" name="durasi_menit" min="5" max="480" value="${esc(x.durasi_menit)}"></label>
+    <label class="field"><span>Jenis sesi</span><select name="jenis">${opt(JENIS, x.jenis)}</select></label>
+    <label class="field"><span>Modalitas</span><select name="modalitas">${opt(MODAL, x.modalitas)}</select></label>
+    <label class="field"><span>Tingkat risiko</span><select name="tingkat_risiko">${opt(RISIKO, x.tingkat_risiko)}</select><small>Risiko menyakiti diri / orang lain pada sesi ini.</small></label>
+    <label class="field"><span>Mood awal <em>(1–10)</em></span><select name="mood_awal">${mood(x.mood_awal)}</select></label>
+    <label class="field"><span>Mood akhir <em>(1–10)</em></span><select name="mood_akhir">${mood(x.mood_akhir)}</select></label>
+    <label class="field full"><span>Tema <em>(pisahkan dengan koma, memudahkan pencarian)</em></span><input name="tema" maxlength="150" value="${esc(x.tema || '')}" placeholder="mis. kecemasan, tidur, komunikasi"></label>
+    <div id="prev" style="grid-column:1/-1"></div>
+    ${ta('subjektif', 'S · Subjektif', '— yang disampaikan klien: keluhan, perasaan, kejadian')}
+    ${ta('objektif', 'O · Objektif', '— observasi terapis: penampilan, afek, perilaku')}
+    ${ta('asesmen', 'A · Asesmen', '— penilaian, formulasi, kemajuan')}
+    ${ta('rencana', 'P · Rencana', '— intervensi, tindak lanjut, sesi berikutnya')}
+    ${ta('tugas_rumah', 'Tugas rumah', '(opsional)', 2)}
+    <div class="mfoot" style="grid-column:1/-1"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">${edit ? 'Simpan Perubahan' : 'Simpan Catatan'}</button></div></form>` });
+
+  const peringatan = async () => {
+    const id = idk || m.$('#k').value, k = klien.find(r => r.id_klien === id);
+    m.$('#info').innerHTML = k && k.persetujuan !== 'ya' && S.cfg.wajib_persetujuan === 'ya' && !edit ? `<div class="note" style="margin-top:0">Klien ini belum memiliki informed consent, sehingga sesi tidak dapat disimpan. Ubah data klien lebih dulu.</div>` : '';
+    m.$('#prev').innerHTML = '';
+    if (!id || edit) return;
+    try {
+      const pr = await call('klien_profil', { id_klien: id });
+      const last = pr.sesi.find(z => !z.terkunci && (z.rencana || z.tugas_rumah));
+      if (last && m.$('#k').value === id || last && idk) m.$('#prev').innerHTML = `<div class="info"><b>Sesi sebelumnya (${tgl(last.tanggal)})</b>${last.rencana ? `<div style="margin-top:4px"><small>Rencana:</small> ${esc(last.rencana)}</div>` : ''}${last.tugas_rumah ? `<div style="margin-top:4px"><small>Tugas rumah:</small> ${esc(last.tugas_rumah)}</div>` : ''}</div>`;
+    } catch (e) { /* abaikan: hanya konteks tambahan */ }
+  };
+  if (!idk) m.$('#k').onchange = peringatan;
+  peringatan();
+
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const f = App.fdata(e.target);
+    const p = Object.assign({}, f, { id_sesi: edit ? s0.id_sesi : '', id_klien: idk || m.$('#k').value, id_janji: J ? J.id_janji : '' });
+    try {
+      const r = await busy($('.btn-primary', m.el), () => call('sesi_simpan', p));
+      m.close(); toast(edit ? 'Catatan sesi diperbarui.' : `Catatan sesi ke-${r.sesi_ke} tersimpan.`, 'ok'); o.after && o.after();
+    } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/* ============================================================
+ * KLIEN (daftar + profil + riwayat)
+ * ============================================================ */
+App.halaman.klien = async v => {
+  let res = await call('data_list', { modul: 'klien' }), q = '', status = 'semua', lay = '';
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Klien</h2><p class="sub" id="cnt"></p></div><button class="btn btn-primary" id="add" type="button">${ic('plus')} Tambah Klien</button></div>
+    <div class="bar"><div class="chips" id="ch"></div><select id="ly" aria-label="Filter layanan"><option value="">Semua layanan</option>${opt(LAYANAN, '')}</select><input type="search" id="q" placeholder="Cari nama, telepon, email…" aria-label="Cari klien"></div><div id="tb"></div></div>`;
+  const draw = () => {
+    const cnt = k => k === 'semua' ? res.rows.length : res.rows.filter(r => r.status === k).length;
+    $('#ch', v).innerHTML = ['semua', 'aktif', 'jeda', 'selesai'].map(k => `<button class="chip ${k === status ? 'on' : ''}" data-f="${k}" type="button">${k === 'semua' ? 'Semua' : STATUS_K[k][0]} (${cnt(k)})</button>`).join('');
+    $$('#ch .chip', v).forEach(c => c.onclick = () => { status = c.dataset.f; draw(); });
+    const t = q.toLowerCase();
+    const L = res.rows.filter(r => (status === 'semua' || r.status === status) && (!lay || r.jenis_layanan === lay) && (!t || [r.nama, r.nama_panggilan, r.telepon, r.email, r.id_klien].join(' ').toLowerCase().includes(t)));
+    $('#cnt', v).textContent = `${L.length} dari ${res.rows.length} klien`;
+    $('#tb', v).innerHTML = L.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>Klien</th><th>Layanan</th><th>Terapis</th><th class="num">Sesi</th><th>Sesi terakhir</th><th>Janji berikut</th><th>Status</th></tr></thead><tbody>${L.map(r => `<tr data-id="${esc(r.id_klien)}" style="cursor:pointer"><td><b>${esc(r.nama)}</b><small>${r.usia !== '' ? r.usia + ' th' : ''}${r.nama_panggilan ? ' · ' + esc(r.nama_panggilan) : ''}${r.terkunci ? ' · 🔒 terbatas' : ''}</small></td><td>${esc(LAYANAN[r.jenis_layanan] || '—')}</td><td>${esc(r.nama_terapis || '—')}</td><td class="num">${angka(r.jumlah_sesi)}</td><td>${r.sesi_terakhir ? tgl(r.sesi_terakhir) : '<span class="muted">—</span>'}</td><td>${r.janji_berikut ? tgl(r.janji_berikut.slice(0, 10)) + '<small>' + esc(r.janji_berikut.slice(11)) + '</small>' : '<span class="muted">—</span>'}</td><td>${badgeK(r.status)}${r.persetujuan === 'ya' ? '' : '<small>belum consent</small>'}</td></tr>`).join('')}</tbody></table></div>` : `<div class="empty">${res.rows.length ? 'Tidak ada klien yang cocok.' : 'Belum ada klien. Klik “Tambah Klien” untuk memulai rekam pertama.'}</div>`;
+    $$('#tb [data-id]', v).forEach(tr => tr.onclick = () => profilKlien(tr.dataset.id, reload));
+  };
+  const reload = async () => { res = await call('data_list', { modul: 'klien' }); draw(); };
+  $('#q', v).oninput = e => { q = e.target.value; draw(); };
+  $('#ly', v).onchange = e => { lay = e.target.value; draw(); };
+  $('#add', v).onclick = () => formModul('klien', null, res, reload);
+  draw();
+};
+
+async function profilKlien(id, after) {
+  let pr;
+  try { pr = await call('klien_profil', { id_klien: id }); } catch (e) { return toast(e.message, 'err'); }
+  const k = pr.klien, R = pr.ringkasan;
+  const baru = () => { m.close(); profilKlien(id, after); after && after(); };
+  const kv = (l, val) => `<div><small>${esc(l)}</small><b>${val ? esc(val) : '—'}</b></div>`;
+  const klinis = (l, val) => val ? `<div class="pbox"><h4>${esc(l)}</h4><p style="white-space:pre-wrap;font-size:14px">${esc(val)}</p></div>` : '';
+  const jenisK = { perempuan: 'Perempuan', 'laki-laki': 'Laki-laki', lainnya: 'Lainnya' }[k.jenis_kelamin] || '';
+  const m = openModal({ title: k.nama, wide: true, html: `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:14px">${badgeK(k.status)}<span class="badge ${k.persetujuan === 'ya' ? 'b-ok' : 'b-warn'}">${k.persetujuan === 'ya' ? 'Consent ' + tgl(k.tgl_persetujuan) : 'Belum ada consent'}</span>${badgeR(R.risiko_tertinggi && R.risiko_tertinggi !== 'tidak_ada' ? R.risiko_tertinggi : '')}<span class="badge b-pri">${esc(LAYANAN[k.jenis_layanan] || '')}</span></div>
+    <div class="kv">${kv('Usia · tanggal lahir', k.usia !== '' ? `${k.usia} tahun · ${tgl(k.tgl_lahir)}` : '')}${kv('Jenis kelamin', jenisK)}${kv('Telepon', k.telepon)}${kv('Email', k.email)}${kv('Pekerjaan / pendidikan', k.pekerjaan)}${kv('Terapis utama', k.nama_terapis)}${kv('Sumber rujukan', k.rujukan)}${kv('Kontak darurat', [k.kontak_darurat, k.telp_darurat].filter(Boolean).join(' · '))}</div>
+    <div class="cards4" style="margin-bottom:16px"><div class="card kpi"><small>Sesi</small><b>${angka(R.jumlah_sesi)}</b></div><div class="card kpi"><small>Sesi terakhir</small><b style="font-size:16px">${R.sesi_terakhir ? tgl(R.sesi_terakhir) : '—'}</b></div><div class="card kpi"><small>Janji berikut</small><b style="font-size:16px">${R.janji_berikut ? tgl(R.janji_berikut.tanggal) + ' ' + esc(R.janji_berikut.jam_mulai) : '—'}</b></div><div class="card kpi"><small>Batal / tidak hadir</small><b>${angka(R.batal)} / ${angka(R.tidak_hadir)}</b></div></div>
+    ${k.terkunci ? `<div class="note" style="margin-top:0">🔒 Data klinis klien ini hanya dapat dibuka oleh terapis utamanya (${esc(k.nama_terapis || '—')}) dan admin.</div>` : klinis('Keluhan utama', k.keluhan_utama) + klinis('Riwayat psikologis / medis', k.riwayat) + klinis('Obat yang sedang dikonsumsi', k.obat_saat_ini) + klinis('Diagnosis kerja / formulasi kasus', k.diagnosis_kerja)}
+    ${pr.mood.length > 1 ? `<div class="pbox"><h4>Tren mood antar sesi (1–10)</h4>${grafik(pr.mood, 'awal', 'akhir', 'Mood awal', 'Mood akhir', lblSesi, 10)}</div>` : ''}
+    <div class="pbox"><h4>Riwayat sesi (${angka(pr.sesi.length)})</h4>${pr.sesi.length ? `<div class="tl">${pr.sesi.map(x => `<div class="it ${x.tingkat_risiko === 'tinggi' ? 'bad' : x.tingkat_risiko === 'sedang' ? 'warn' : ''}"><div style="display:flex;justify-content:space-between;gap:10px;align-items:flex-start"><div><b>Sesi ke-${x.sesi_ke} · ${esc(x.jenis_label)}</b><small>${tgl(x.tanggal)} · ${esc(x.jam_mulai)} · ${esc(x.nama_terapis)}${x.terkunci ? ' · 🔒 terkunci' : (x.tema ? ' · ' + esc(x.tema) : '')}</small></div><div style="display:flex;gap:6px;align-items:center">${badgeR(x.tingkat_risiko === 'tidak_ada' ? '' : x.tingkat_risiko)}<button class="btn btn-line btn-sm" data-sesi="${esc(x.id_sesi)}" type="button">Buka</button></div></div>${!x.terkunci && (x.asesmen || x.subjektif) ? `<div class="muted" style="margin-top:4px">${esc((x.asesmen || x.subjektif).slice(0, 150))}${(x.asesmen || x.subjektif).length > 150 ? '…' : ''}</div>` : ''}</div>`).join('')}</div>` : '<div class="empty">Belum ada catatan sesi.</div>'}</div>
+    <div class="pbox"><h4>Janji temu</h4>${pr.janji.length ? `<div class="list">${pr.janji.slice(0, 8).map(j => `<div class="li" data-janji="${esc(j.id_janji)}" style="cursor:pointer"><div><b>${tgl(j.tanggal)} · ${esc(j.jam_mulai)}–${esc(j.jam_selesai)}</b><small>${esc(j.jenis_label)} · ${esc(j.nama_terapis)}</small></div><div>${badgeJ(j.status)}</div></div>`).join('')}</div>` : '<div class="empty">Belum ada janji temu.</div>'}</div>
+    <div class="mfoot" style="flex-wrap:wrap"><button type="button" class="btn btn-line" id="pr">Cetak rekam</button>${!k.terkunci || isAdmin() ? '<button type="button" class="btn btn-line" id="ub">Ubah data</button>' : ''}${isAdmin() ? '<button type="button" class="btn btn-line" id="tp">Alihkan terapis</button>' : ''}<span class="sp"></span><button type="button" class="btn btn-line" id="jj">Jadwalkan</button><button type="button" class="btn btn-primary" id="cs">Catat sesi</button></div>` });
+  const on = (s, fn) => { const el = m.$(s); if (el) el.onclick = fn; };
+  on('#pr', () => cetakModal(m));
+  on('#jj', () => { m.close(); formJanji({ id_klien: id, after: () => { profilKlien(id, after); after && after(); } }); });
+  on('#cs', () => { m.close(); formSesi({ id_klien: id, after: () => { profilKlien(id, after); after && after(); } }); });
+  on('#ub', async () => {
+    try {
+      const res = await call('data_list', { modul: 'klien' }), row = res.rows.find(r => r.id_klien === id);
+      m.close(); formModul('klien', row, res, () => { profilKlien(id, after); after && after(); });
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  on('#tp', async () => {
+    const T = await getTerapis();
+    const m2 = openModal({ title: 'Alihkan terapis utama', html: `<form id="f" class="stack"><label class="field"><span>Terapis utama untuk ${esc(k.nama)}</span><select name="terapis">${T.map(t => `<option value="${esc(t.username)}" ${t.username === k.terapis ? 'selected' : ''}>${esc(t.nama)}</option>`).join('')}</select><small>Hanya terapis utama dan admin yang dapat membuka data klinis klien.</small></label><div class="mfoot"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan</button></div></form>` });
+    m2.$('#f').onsubmit = async e => {
+      e.preventDefault();
+      try { await busy($('.btn-primary', m2.el), () => call('klien_terapis', { id_klien: id, terapis: e.target.terapis.value })); m2.close(); toast('Terapis utama dialihkan.', 'ok'); baru(); }
+      catch (er) { toast(er.message, 'err'); }
+    };
+  });
+  m.$$('[data-sesi]').forEach(b => b.onclick = () => detailSesi(b.dataset.sesi, baru));
+  m.$$('[data-janji]').forEach(el => el.onclick = () => detailJanji(pr.janji.find(j => j.id_janji === el.dataset.janji), baru));
+}
+
+/* ============================================================
+ * PENCARIAN RIWAYAT
+ * ============================================================ */
+App.halaman.cari = async v => {
+  let cakupan = 'semua', t = null;
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Pencarian Riwayat</h2><p class="sub">Cari di data klien dan seluruh catatan sesi yang boleh Anda buka. Semua kata harus cocok.</p></div></div>
+    <div class="bar"><input type="search" id="q" placeholder="Mis. insomnia, kecemasan kerja, rencana keselamatan…" aria-label="Kata kunci" style="flex:1;min-width:240px" autofocus>
+    <div class="chips" id="ch"></div></div>
+    <div class="bar"><input type="date" id="d1" aria-label="Dari tanggal"><input type="date" id="d2" aria-label="Sampai tanggal"><select id="rk" aria-label="Tingkat risiko"><option value="">Semua tingkat risiko</option>${opt(RISIKO, '')}</select><select id="jn" aria-label="Jenis sesi"><option value="">Semua jenis sesi</option>${opt(JENIS, '')}</select></div>
+    <div id="isi"></div></div>`;
+  const chips = () => {
+    $('#ch', v).innerHTML = [['semua', 'Semua'], ['klien', 'Klien'], ['sesi', 'Catatan sesi']].map(c => `<button class="chip ${c[0] === cakupan ? 'on' : ''}" data-c="${c[0]}" type="button">${c[1]}</button>`).join('');
+    $$('#ch .chip', v).forEach(b => b.onclick = () => { cakupan = b.dataset.c; chips(); jalan(); });
+  };
+  const jalan = async () => {
+    const p = { q: $('#q', v).value.trim(), dari: $('#d1', v).value, sampai: $('#d2', v).value, risiko: $('#rk', v).value, jenis: $('#jn', v).value, cakupan };
+    const box = $('#isi', v);
+    if (!p.q && !p.dari && !p.sampai && !p.risiko && !p.jenis) { box.innerHTML = '<div class="empty">Ketik kata kunci atau pilih filter (tanggal, risiko, jenis sesi) untuk mulai mencari.</div>'; return; }
+    if (p.q && p.q.length < 2) { box.innerHTML = '<div class="empty">Ketik minimal 2 huruf.</div>'; return; }
+    box.innerHTML = '<div class="boot"><div class="spin"></div></div>';
+    let r;
+    try { r = await call('cari', p); } catch (e) { box.innerHTML = `<div class="alert">${esc(e.message)}</div>`; return; }
+    const tk = r.tokens;
+    const tags = a => a.length ? `<div class="tags">${a.map(x => `<span class="badge b-pri">${esc(x)}</span>`).join('')}</div>` : '';
+    box.innerHTML = `${cakupan !== 'sesi' && !(p.dari || p.sampai || p.risiko || p.jenis) ? `<div class="card" style="margin-bottom:14px"><h4>Klien (${angka(r.total_klien)})</h4>${r.klien.length ? r.klien.map(k => `<div class="hasil" data-klien="${esc(k.id_klien)}"><div style="display:flex;justify-content:space-between;gap:10px"><b>${hl(k.nama, tk)}</b><span>${badgeK(k.status)}</span></div><small class="muted">${esc(LAYANAN[k.jenis_layanan] || '')}${k.usia !== '' ? ' · ' + k.usia + ' th' : ''} · ${esc(k.nama_terapis || '—')}</small>${k.snippet ? `<div class="snip">${hl(k.snippet, tk)}</div>` : ''}${tags(k.cocok_di)}</div>`).join('') : '<div class="empty">Tidak ada klien yang cocok.</div>'}${r.total_klien > r.klien.length ? `<small class="muted">Menampilkan ${r.klien.length} dari ${r.total_klien}. Persempit kata kunci.</small>` : ''}</div>` : ''}
+      ${cakupan !== 'klien' ? `<div class="card"><h4>Catatan sesi (${angka(r.total_sesi)})</h4>${r.sesi.length ? r.sesi.map(x => `<div class="hasil" data-sesi="${esc(x.id_sesi)}"><div style="display:flex;justify-content:space-between;gap:10px"><b>${hl(x.nama_klien, tk)} · sesi ke-${x.sesi_ke}</b><span>${badgeR(x.tingkat_risiko === 'tidak_ada' ? '' : x.tingkat_risiko)}</span></div><small class="muted">${tgl(x.tanggal)} · ${esc(x.jenis_label)} · ${esc(x.nama_terapis)}</small>${x.snippet ? `<div class="snip">${hl(x.snippet, tk)}</div>` : ''}${tags(x.cocok_di)}</div>`).join('') : '<div class="empty">Tidak ada catatan sesi yang cocok. Catatan milik terapis lain tidak ikut dicari bila akses dibatasi.</div>'}${r.total_sesi > r.sesi.length ? `<small class="muted">Menampilkan ${r.sesi.length} dari ${r.total_sesi}. Persempit pencarian dengan filter.</small>` : ''}</div>` : ''}`;
+    $$('#isi [data-klien]', v).forEach(el => el.onclick = () => profilKlien(el.dataset.klien));
+    $$('#isi [data-sesi]', v).forEach(el => el.onclick = () => detailSesi(el.dataset.sesi, jalan));
+  };
+  $('#q', v).oninput = () => { clearTimeout(t); t = setTimeout(jalan, 350); };
+  ['#d1', '#d2', '#rk', '#jn'].forEach(s => $(s, v).onchange = jalan);
+  chips(); jalan();
+};
+
+/* ============================================================
+ * LAPORAN
+ * ============================================================ */
+App.halaman.laporan = async v => {
+  const awal = hariIni().slice(0, 8) + '01';
+  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Laporan</h2><p class="sub">Rekap layanan per periode. Laporan hanya berisi angka, tanpa isi catatan klinis.</p></div>
+    <div style="display:flex;gap:8px"><button class="btn btn-line" id="csv" type="button">${ic('download')} CSV</button><button class="btn btn-line" id="prt" type="button">${ic('print')} Cetak</button></div></div>
+    <div class="bar"><input type="date" id="d1" value="${awal}" aria-label="Dari tanggal"><input type="date" id="d2" value="${hariIni()}" aria-label="Sampai tanggal"><button class="btn btn-primary btn-sm" id="go" type="button">Tampilkan</button></div><div id="isi"></div></div>`;
+  let d = null;
+  const muat = async () => {
+    $('#isi', v).innerHTML = '<div class="boot"><div class="spin"></div></div>';
+    try { d = await call('laporan', { dari: $('#d1', v).value, sampai: $('#d2', v).value }); }
+    catch (e) { $('#isi', v).innerHTML = `<div class="alert">${esc(e.message)}</div>`; return; }
+    const T = d.total;
+    $('#isi', v).innerHTML = `<p class="sub" style="margin-bottom:14px">Periode <b>${tgl(d.dari)}</b> s.d. <b>${tgl(d.sampai)}</b></p>
+      <div class="cards4" style="margin-bottom:16px"><div class="card kpi"><small>Sesi tercatat</small><b>${angka(T.sesi)}</b></div><div class="card kpi"><small>Klien yang dilayani</small><b>${angka(T.klien)}</b></div><div class="card kpi"><small>Jam layanan</small><b>${angka(T.jam)} <span class="muted">jam</span></b></div><div class="card kpi"><small>Tingkat kehadiran</small><b>${T.kehadiran === null ? '—' : T.kehadiran + '%'}</b></div></div>
+      <div class="cards4" style="margin-bottom:16px"><div class="card kpi"><small>Janji dalam periode</small><b>${angka(T.janji)}</b></div><div class="card kpi"><small>Selesai (hadir)</small><b>${angka(T.selesai)}</b></div><div class="card kpi"><small>Dibatalkan</small><b>${angka(T.batal)}</b></div><div class="card kpi ${T.tidak_hadir ? 'warn' : ''}"><small>Tidak hadir</small><b>${angka(T.tidak_hadir)}</b></div></div>
+      ${d.harian.length > 1 ? `<div class="card" style="margin-bottom:16px"><h4>Per hari</h4>${grafik(d.harian, 'sesi', 'janji', 'Sesi tercatat', 'Janji', lblTgl)}</div>` : ''}
+      <div class="two" style="margin-bottom:16px"><div class="card"><h4>Per jenis sesi</h4>${d.per_jenis.length ? `<div class="list">${d.per_jenis.map(r => `<div class="li"><div><b>${esc(r.label)}</b></div><div class="money">${angka(r.sesi)}</div></div>`).join('')}</div>` : '<div class="empty">Belum ada sesi.</div>'}</div>
+      <div class="card"><h4>Per terapis</h4>${d.per_terapis.length ? `<div class="list">${d.per_terapis.map(r => `<div class="li"><div><b>${esc(r.nama)}</b><small>${angka(r.klien)} klien · ${angka(r.jam)} jam</small></div><div class="money">${angka(r.sesi)} sesi</div></div>`).join('')}</div>` : '<div class="empty">Belum ada sesi.</div>'}</div></div>
+      ${d.rows.length ? `<div class="tblwrap"><table class="tbl"><thead><tr><th>Klien</th><th class="num">Sesi</th><th class="num">Jam</th><th class="num">Mood awal (rata-rata)</th><th class="num">Mood akhir (rata-rata)</th><th>Risiko tertinggi</th></tr></thead><tbody>${d.rows.map(r => `<tr><td><b>${esc(r.nama)}</b></td><td class="num">${angka(r.sesi)}</td><td class="num">${angka(r.jam)}</td><td class="num">${r.mood_awal === '' ? '—' : r.mood_awal}</td><td class="num">${r.mood_akhir === '' ? '—' : r.mood_akhir}</td><td>${badgeR(r.risiko_tertinggi) || '—'}</td></tr>`).join('')}</tbody><tfoot><tr><td>Total</td><td class="num">${angka(T.sesi)}</td><td class="num">${angka(T.jam)}</td><td></td><td></td><td></td></tr></tfoot></table></div>` : '<div class="empty">Tidak ada sesi pada periode ini.</div>'}`;
+  };
+  $('#go', v).onclick = muat;
+  $('#prt', v).onclick = () => window.print();
+  $('#csv', v).onclick = () => {
+    if (!d) return;
+    unduhCsv(`Laporan ${S.brand.nama} ${d.dari} sd ${d.sampai}`, [['ID klien', 'Klien', 'Sesi', 'Jam layanan', 'Mood awal rata-rata', 'Mood akhir rata-rata', 'Risiko tertinggi']]
+      .concat(d.rows.map(r => [r.id_klien, r.nama, r.sesi, r.jam, r.mood_awal, r.mood_akhir, r.risiko_label])));
+  };
+  await muat();
+};
+
+})();
+</script>
