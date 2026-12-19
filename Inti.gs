@@ -322,6 +322,8 @@ function defInti_() {
     { k: 'tema_mode', l: 'Mode tampilan', t: 'pilihan', awal: APP.tema.mode || 'terang', opsi: [['terang', 'Terang'], ['gelap', 'Gelap'], ['otomatis', 'Ikuti perangkat']] },
     { k: 'logo_media', l: 'Logo', t: 'gambar', awal: '' },
     { k: 'hero_media', l: 'Gambar sampul beranda', t: 'gambar', awal: '' },
+    { k: 'hero_judul', l: 'Judul sampul beranda', t: 'teks', awal: '', maks: 80 },
+    { k: 'hero_teks', l: 'Teks sampul beranda', t: 'teks', awal: '', maks: 240 },
     { k: 'backup_otomatis', l: 'Backup otomatis', t: 'pilihan', awal: 'mati', opsi: [['mati', 'Mati'], ['harian', 'Setiap hari (±01.00)'], ['mingguan', 'Setiap Senin (±01.00)']] },
     { k: 'backup_simpan', l: 'Simpan backup otomatis terakhir', t: 'angka', awal: '7', min: 1, max: 60 }
   ];
@@ -602,6 +604,7 @@ function handler_() {
     data_simpan:      { fn: aksiDataSimpan_, tulis: 1 },
     data_hapus:       { fn: aksiDataHapus_, tulis: 1 },
     sandi_ganti:      { fn: aksiSandiGanti_, tulis: 1 },
+    profil_simpan:    { fn: aksiProfilSimpan_, tulis: 1 },
     pengguna_list:    { fn: aksiPenggunaList_, admin: 1 },
     pengguna_simpan:  { fn: aksiPenggunaSimpan_, admin: 1, tulis: 1 },
     pengguna_hapus:   { fn: aksiPenggunaHapus_, admin: 1, tulis: 1 },
@@ -642,8 +645,20 @@ function aksiMe_(p, s) {
   return {
     user: { username: s.u, nama: s.n, role: s.r }, cfg: cfg_(),
     app: { kode: APP.kode, versi: APP.versi, ikon: APP.ikon, hero: APP.hero },
-    modul: MODUL, menu: MENU
+    modul: MODUL, menu: MENU, menuAkun: (typeof MENU_AKUN !== 'undefined') ? MENU_AKUN : null
   };
+}
+
+/** Ubah nama tampilan sendiri (menu akun › Profil saya). */
+function aksiProfilSimpan_(p, s, token) {
+  var nama = String(p.nama || '').trim();
+  if (!nama) throw new Error('Nama wajib diisi.');
+  if (nama.length > 60) throw new Error('Nama maksimal 60 karakter.');
+  update_('pengguna', 'username', s.u, { nama: nama });
+  s.n = nama;
+  CacheService.getScriptCache().put('s_' + token, JSON.stringify(s), TTL_SESI);
+  log_(s.u, 'ubah_profil', nama);
+  return { nama: nama };
 }
 
 function aksiSandiGanti_(p, s) {

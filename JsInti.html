@@ -29,6 +29,7 @@ const S = { token: store.get('tk') || '', user: null, cfg: null, app: null, modu
 const root = () => $('#root');
 const halaman = {};       // diisi JsHalaman: App.halaman.beranda = async v => {...}
 const kartuInfo = {};     // opsional: App.kartuInfo.<modul> = row => html (baris ke-3 kartu)
+const aksiAkun = {};      // opsional: App.aksiAkun.<kunci> = () => {...} untuk item kustom MENU_AKUN
 
 /* ---------- ikon ---------- */
 const P = {
@@ -58,7 +59,15 @@ const P = {
   upload: '<path d="M12 16V4M7 9l5-5 5 5M4 20h16"/>',
   download: '<path d="M12 3v12M7 10l5 5 5-5M4 20h16"/>',
   print: '<path d="M6 9V3h12v6M6 18H4v-7h16v7h-2M7 14h10v7H7z"/>',
-  ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>'
+  ext: '<path d="M14 4h6v6M20 4l-9 9M18 14v6H4V6h6"/>',
+  user: '<circle cx="12" cy="8" r="4"/><path d="M4 21c0-4.4 3.6-7 8-7s8 2.6 8 7"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
+  moon: '<path d="M20 14.5A8 8 0 119.5 4a6.5 6.5 0 0010.5 10.5z"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  out: '<path d="M15 4h3a2 2 0 012 2v12a2 2 0 01-2 2h-3"/><path d="M10 17l-5-5 5-5M5 12h11"/>',
+  chev: '<path d="M6 9l6 6 6-6"/>',
+  menu: '<path d="M4 6h16M4 12h16M4 18h16"/>',
+  x: '<path d="M6 6l12 12M18 6L6 18"/>'
 };
 const ic = (n, sz) => `<svg ${sz ? `width="${sz}" height="${sz}"` : ''} viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[n] || P.box}</svg>`;
 const brandHtml = (b, tag) => {
@@ -78,10 +87,17 @@ const r2h = a => '#' + a.map(x => Math.round(Math.max(0, Math.min(255, x))).toSt
 const mix = (a, b, t) => { const A = h2r(a), B = h2r(b); return r2h(A.map((x, i) => x + (B[i] - x) * t)); };
 const lum = h => { const c = h2r(h).map(v => { v /= 255; return v <= .03928 ? v / 12.92 : Math.pow((v + .055) / 1.055, 2.4); }); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
 let mq = null;
-function tema(t) {
+/** Mode terang/gelap pilihan perangkat ini (menu akun > Mode gelap). Hanya kenyamanan per perangkat. */
+const kunciMode = () => 'mode_' + ((S.app && S.app.kode) || 'app');
+const modeLokal = {
+  get() { try { return localStorage.getItem(kunciMode()) || ''; } catch (e) { return ''; } },
+  set(v) { try { if (v) localStorage.setItem(kunciMode(), v); else localStorage.removeItem(kunciMode()); } catch (e) {} }
+};
+/** pratinjau=true: abaikan pilihan mode perangkat (wizard & pratinjau di Pengaturan). */
+function tema(t, pratinjau) {
   t = t || {};
   const p = okHex(t.primer) ? t.primer : '#a9795a', bg = okHex(t.latar) ? t.latar : '#d8c7bc';
-  let mode = t.mode || 'terang';
+  let mode = (!pratinjau && S.user && modeLokal.get()) || t.mode || 'terang';
   if (mode === 'otomatis') {
     mq = mq || (window.matchMedia ? matchMedia('(prefers-color-scheme: dark)') : null);
     mode = mq && mq.matches ? 'gelap' : 'terang';
@@ -283,7 +299,65 @@ function pasangWarna(el) {
 /* ============================================================
  * BOOT
  * ============================================================ */
+/* ---------- sampul (hero) beranda: gambar, judul, teks bisa diubah admin ---------- */
+/** Judul & teks sampul: pengaturan admin › APP.hero di Konfigurasi › nama/tagline aplikasi. */
+function heroTeks() {
+  const H = (S.app && S.app.hero) || {}, c = S.cfg || {};
+  return { judul: c.hero_judul || H.judul || S.brand.nama, lead: c.hero_teks || H.lead || S.brand.tagline || '' };
+}
+/** Isi kotak .art: gambar sampul dari spreadsheet (bila ada) atau ilustrasi bawaan, plus tombol ubah untuk admin. */
+function heroArt(svg) {
+  const isi = S.cfg && S.cfg.hero_media ? `<img data-media="${esc(S.cfg.hero_media)}" alt="" hidden>` : (svg || `<div class="art-kosong">${ic((S.app && S.app.ikon) || 'box', 64)}</div>`);
+  return isi + (isAdmin() ? `<button type="button" class="hero-ubah noprint" data-ubah-hero>${ic('palette', 14)} Ubah sampul</button>` : '');
+}
+/** Pasang tombol "Ubah sampul" (panggil setelah innerHTML beranda diisi). */
+function pasangHero(v) { $$('[data-ubah-hero]', v).forEach(b => b.onclick = ubahHero); }
+
+function ubahHero() {
+  const c = S.cfg, H = (S.app && S.app.hero) || {};
+  const m = openModal({ title: 'Ubah sampul beranda', wide: true, html: `<form class="stack" id="f">
+    <div class="field"><span>Gambar sampul <em>(landscape, mis. foto toko/gudang; kosongkan untuk ilustrasi bawaan)</em></span>${imgPickHtml('hero_media', c.hero_media, { wide: 1, maks: 1400 })}</div>
+    <label class="field"><span>Judul <em>(kosongkan untuk teks bawaan)</em></span><input name="hero_judul" maxlength="80" value="${esc(c.hero_judul || '')}" placeholder="${esc(H.judul || S.brand.nama)}"></label>
+    <label class="field"><span>Teks pengantar</span><textarea name="hero_teks" maxlength="240" rows="3" placeholder="${esc(H.lead || S.brand.tagline || '')}">${esc(c.hero_teks || '')}</textarea></label>
+    <div class="mfoot"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan Sampul</button></div></form>` });
+  pasangImgPick(m.el); Media.isi(m.el);
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    const val = fdata(e.target);
+    try {
+      const r = await busy($('.btn-primary', m.el), () => call('pengaturan_simpan', { nilai: { hero_media: val.hero_media, hero_judul: val.hero_judul, hero_teks: val.hero_teks } }));
+      if (val.hero_media.indexOf('data:') === 0 && r.cfg.hero_media) Media.put(r.cfg.hero_media, val.hero_media);
+      S.cfg = r.cfg; m.close(); toast('Sampul beranda diperbarui.', 'ok');
+      if (S.page === 'beranda') nav('beranda');
+    } catch (er) { toast(er.message, 'err'); }
+  };
+}
+
+/**
+ * Tabel ramah HP: setiap <td> diberi data-l = judul kolomnya, lalu di layar ≤640px CSS menampilkan
+ * tiap baris sebagai kartu (label kiri, nilai kanan). Otomatis untuk semua table.tbl; opt-out: class="tbl tetap".
+ */
+function labelTabel(el) {
+  $$('table.tbl:not(.tetap)', el).forEach(t => {
+    const hd = [];
+    $$('thead tr:last-child th', t).forEach(th => { for (let i = 0; i < (th.colSpan || 1); i++) hd.push(th.textContent.trim()); });
+    if (!hd.length) return;
+    t.classList.add('hp');
+    $$('tbody tr, tfoot tr', t).forEach(tr => {
+      let c = 0;
+      [...tr.cells].forEach(td => {
+        if (!td.hasAttribute('data-l')) td.setAttribute('data-l', (td.colSpan || 1) > 1 || td.tagName === 'TH' ? '' : (hd[c] || ''));
+        c += td.colSpan || 1;
+      });
+    });
+  });
+}
+let _lbl = 0;
+const amatiTabel = () => new MutationObserver(() => { if (!_lbl) _lbl = requestAnimationFrame(() => { _lbl = 0; labelTabel(document); }); })
+  .observe(document.body, { childList: true, subtree: true });
+
 function mulai() {
+  amatiTabel();
   google.script.run
     .withSuccessHandler(b => {
       S.boot = b; S.brand = b; tema(b.tema);
@@ -297,7 +371,7 @@ function mulai() {
 
 function masuk(d) {
   if (d.token) { S.token = d.token; store.set('tk', d.token); }
-  S.user = d.user; S.cfg = d.cfg; S.app = d.app; S.modul = d.modul; S.menu = d.menu;
+  S.user = d.user; S.cfg = d.cfg; S.app = d.app; S.modul = d.modul; S.menu = d.menu; S.menuAkun = d.menuAkun;
   if (d.brand) S.brand = d.brand;
   S.brand = Object.assign({}, S.brand, { nama: d.cfg.nama_aplikasi, tagline: d.cfg.tagline, ikon: d.app.ikon, tema: { primer: d.cfg.tema_primer, latar: d.cfg.tema_latar, mode: d.cfg.tema_mode } });
   tema(S.brand.tema);
@@ -313,6 +387,34 @@ function lokalKeluar(tampil) {
 /* ============================================================
  * WIZARD PEMASANGAN
  * ============================================================ */
+/** Kartu sawer/amplop QRIS untuk pengembang (konfigurasi SAWER di Konfigurasi.gs). */
+function sawerHtml() {
+  try {
+    var s = (typeof App !== 'undefined' && App && App.sawer) || null;
+    if (!s || s.aktif === false || !s.qr) return '';
+    return '<div class="info" style="margin-top:16px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;max-width:760px">' +
+      '<img src="' + s.qr + '" data-sawer-zoom alt="QRIS sawer pengembang — klik untuk memperbesar" title="Klik untuk memperbesar QR" style="width:136px;height:auto;border-radius:10px;background:#fff;border:1px solid var(--line);cursor:zoom-in">' +
+      '<div style="flex:1;min-width:210px"><b>' + esc(s.judul || 'Sawer / Amplop untuk pengembang') + '</b>' +
+      '<p style="margin:6px 0 0;font-size:13.5px">' + esc(s.teks || '') + '</p>' +
+      '<p class="muted" style="margin:6px 0 0;font-size:12.5px">' + esc(s.nama || '') + (s.nmid ? ' · NMID ' + esc(s.nmid) : '') + '</p></div></div>';
+  } catch (e) { return ''; }
+}
+
+/* Klik QR sawer → tampil besar di modal agar mudah discan (zoom). */
+document.addEventListener('click', function (e) {
+  var el = e.target && e.target.closest ? e.target.closest('[data-sawer-zoom]') : null;
+  if (!el) return;
+  e.preventDefault();
+  var src = el.getAttribute('data-src') || el.src;
+  openModal({
+    title: 'Sawer QRIS — perbesar untuk scan', wide: true,
+    html: '<div style="text-align:center"><img src="' + src + '" alt="QRIS sawer" style="width:100%;max-width:460px;height:auto;border-radius:12px;border:1px solid var(--line);background:#fff">' +
+      '<p class="muted" style="font-size:13px;margin-top:12px">Arahkan kamera aplikasi pembayaran (GoPay, BCA, mandiri, BNI, BRI, dan bank lainnya) ke QR di atas. ' +
+      'Gunakan pinch atau Ctrl + scroll untuk memperbesar lagi.</p></div>' +
+      '<div class="mfoot"><span class="sp"></span><button class="btn btn-ghost" data-x type="button">Tutup</button></div>'
+  });
+}, false);
+
 function wizard() {
   const B = S.boot, defApp = B.pengaturanApp || [];
   const W = {
@@ -337,7 +439,7 @@ function wizard() {
       el.addEventListener(ev, () => {
         W.d[k] = el.type === 'checkbox' ? el.checked : el.value;
         if (k === 'mode') render();
-        if (['primer', 'latar', 'tmode'].includes(k)) { tema({ primer: W.d.primer, latar: W.d.latar, mode: W.d.tmode }); }
+        if (['primer', 'latar', 'tmode'].includes(k)) { tema({ primer: W.d.primer, latar: W.d.latar, mode: W.d.tmode }, true); }
         if (k === 'logo') { const b = $('.wz-top .brand'); if (b) b.outerHTML = brandHtml(brandNow()); }
       });
     });
@@ -379,7 +481,7 @@ function wizard() {
         </div>
         <div class="field"><span>Logo <em>(opsional, PNG transparan paling bagus)</em></span>${imgPickHtml('logo', d.logo, { logo: 1, maks: 320 }).replace('<input type="hidden"', '<input type="hidden" data-k="logo"')}</div></div>`, nav(true));
       bind(); pasangImgPick(root());
-      $$('[data-pre]').forEach(b => b.onclick = () => { const [p, l] = b.dataset.pre.split('|'); d.primer = p; d.latar = l; tema({ primer: p, latar: l, mode: d.tmode }); render(); });
+      $$('[data-pre]').forEach(b => b.onclick = () => { const [p, l] = b.dataset.pre.split('|'); d.primer = p; d.latar = l; tema({ primer: p, latar: l, mode: d.tmode }, true); render(); });
       $('#bk').onclick = () => go(1);
       $('#nx').onclick = () => go(3, () => (!okHex(d.primer) || !okHex(d.latar)) ? 'Kode warna harus seperti #a9795a.' : '');
     } else if (n === 'Akun admin') {
@@ -414,7 +516,7 @@ function wizard() {
           ${defApp.map(f => `<div><small>${esc(f.l)}</small><b>${esc(f.t === 'pilihan' ? (opsiList(f).find(o => String(o[0]) === String(W.a[f.k])) || [, W.a[f.k]])[1] : W.a[f.k])}</b></div>`).join('')}
 </div>
         ${B.app.contoh ? `<label class="check"><input type="checkbox" data-k="contoh" ${d.contoh ? 'checked' : ''}> ${esc(B.app.contoh)}</label>` : ''}
-        <div class="note">Google akan meminta izin akses Spreadsheet & Drive saat pertama kali aplikasi dibuka. Itu normal — dipakai untuk membuat database dan backup.</div>`, nav(true, 'Pasang sekarang'));
+        <div class="note">Google akan meminta izin akses Spreadsheet & Drive saat pertama kali aplikasi dibuka. Itu normal — dipakai untuk membuat database dan backup.</div>${sawerHtml()}`, nav(true, 'Pasang sekarang'));
       bind();
       $('#bk').onclick = () => go(W.step - 1);
       $('#nx').onclick = pasang;
@@ -475,26 +577,130 @@ function login(prefill) {
  * SHELL
  * ============================================================ */
 const isAdmin = () => S.user && S.user.role === 'admin';
-const menuBoleh = () => S.menu.filter(m => !m[3] || isAdmin());
+const boleh = m => !m[3] || isAdmin();
+const menuBoleh = () => S.menu.filter(boleh);
+const AKSI_AKUN = ['profil', 'sandi', 'mode', 'keluar'];
+const AKUN_BAWAAN = [['profil', 'Profil saya', 'user'], ['sandi', 'Ganti kata sandi', 'key'], ['mode', 'Mode gelap', 'moon'], ['-'],
+  ['pengguna', 'Pengguna', 'users', 'admin'], ['pengaturan', 'Pengaturan', 'gear', 'admin'], ['-'], ['keluar', 'Keluar', 'out']];
+const adaHalaman = k => !!(halaman[k] || S.modul[k] || ['beranda', 'pengguna', 'pengaturan'].includes(k));
+
+/** Item menu akun yang boleh dilihat: tanpa duplikat menu atas, 'keluar' selalu ada, pemisah dirapikan. */
+function menuAkun() {
+  const atas = new Set(S.menu.map(m => m[0]));
+  const a = (S.menuAkun || AKUN_BAWAAN).filter(m => m[0] === '-' || (boleh(m) && !atas.has(m[0])));
+  if (!a.some(m => m[0] === 'keluar')) a.push(['-'], ['keluar', 'Keluar', 'out']);
+  const r = [];
+  a.forEach(m => { if (m[0] !== '-' || (r.length && r[r.length - 1][0] !== '-')) r.push(m); });
+  while (r.length && r[r.length - 1][0] === '-') r.pop();
+  return r;
+}
+/** Semua halaman yang bisa dibuka pengguna ini (menu atas + halaman di menu akun). */
+const halamanBoleh = () => menuBoleh().map(m => m[0]).concat(menuAkun().filter(m => !AKSI_AKUN.includes(m[0]) && adaHalaman(m[0])).map(m => m[0]));
+const modeGelap = () => document.documentElement.dataset.mode === 'gelap';
 
 function app() {
+  const tautan = menuBoleh().map(m => `<a href="#/${m[0]}" data-p="${m[0]}">${ic(m[2])}<span>${esc(m[1])}</span></a>`).join('');
   root().innerHTML = `<div class="shell"><header class="topbar">
+    <button class="burger" id="burger" type="button" aria-label="Buka menu" aria-controls="laci" aria-expanded="false">${ic('menu', 22)}</button>
     ${brandHtml(S.brand, 'a')}
-    <nav class="nav" aria-label="Menu utama">${menuBoleh().map(m => `<a href="#/${m[0]}" data-p="${m[0]}">${ic(m[2])}${esc(m[1])}</a>`).join('')}</nav>
-    <div class="who"><div>${esc(S.user.nama)}<small>${isAdmin() ? 'Admin' : 'Petugas'}</small></div><button class="linkbtn" id="pw" type="button">Ganti sandi</button><button class="linkbtn" id="out" type="button">Keluar</button></div>
-  </header><main id="view"></main></div>`;
-  $$('[data-p]').forEach(a => a.onclick = e => { e.preventDefault(); nav(a.dataset.p); });
-  $('#out').onclick = async () => { try { await call('logout'); } catch (e) {} lokalKeluar(false); };
-  $('#pw').onclick = gantiSandi;
+    <nav class="nav" aria-label="Menu utama">${tautan}</nav>
+    <div class="akun" id="akun"></div>
+  </header><main id="view"></main></div>
+  <div class="laci" id="laci" aria-hidden="true"><div class="laci-bg" data-tutup-laci></div>
+    <aside class="laci-panel" role="dialog" aria-modal="true" aria-label="Menu">
+      <div class="laci-head">${brandHtml(S.brand)}<button class="x" type="button" data-tutup-laci aria-label="Tutup menu">${ic('x', 18)}</button></div>
+      <nav class="laci-nav" aria-label="Menu utama">${tautan}</nav>
+    </aside></div>`;
+  $$('[data-p]', root()).forEach(a => a.onclick = e => { e.preventDefault(); nav(a.dataset.p); });
+  pasangLaci();
+  pasangAkun();
   const h = (location.hash || '').replace('#/', '').split('/')[0];
-  nav(menuBoleh().some(m => m[0] === h) ? h : menuBoleh()[0][0]);
+  const ok = halamanBoleh();
+  nav(ok.includes(h) ? h : ok[0]);
+}
+
+/** Menu hamburger (layar ≤900px): laci dari kiri berisi menu atas. */
+function pasangLaci() {
+  const laci = $('#laci'), btn = $('#burger');
+  const kunci = e => { if (e.key === 'Escape') tutup(); };
+  const tutup = () => { laci.classList.remove('buka'); laci.setAttribute('aria-hidden', 'true'); btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('keydown', kunci); };
+  btn.onclick = () => {
+    laci.classList.add('buka'); laci.setAttribute('aria-hidden', 'false'); btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('keydown', kunci);
+    const on = $('.laci-nav a.on', laci) || $('.laci-nav a', laci); if (on) on.focus();
+  };
+  $$('[data-tutup-laci]', laci).forEach(b => b.onclick = tutup);
+  $$('.laci-nav a', laci).forEach(a => a.addEventListener('click', tutup));
+}
+
+/** Tombol avatar + dropdown menu akun (isi dari MENU_AKUN di Konfigurasi.gs). */
+function pasangAkun() {
+  const el = $('#akun'); if (!el) return;
+  const u = S.user, peran = isAdmin() ? 'Admin' : 'Petugas';
+  const item = m => {
+    if (m[0] === '-') return '<hr>';
+    let [k, label, ikon] = m;
+    if (k === 'mode' && modeGelap()) { label = 'Mode terang'; ikon = 'sun'; }
+    return `<button type="button" role="menuitem" data-ak="${esc(k)}" class="${k === 'keluar' ? 'bahaya' : ''}${k === S.page ? ' on' : ''}">${ic(ikon || 'r')}<span>${esc(label || k)}</span></button>`;
+  };
+  el.innerHTML = `<button class="akun-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Menu akun ${esc(u.nama)}">
+      <span class="ava">${esc(inisial(u.nama))}</span><span class="akun-nm">${esc(u.nama)}<small>${peran}</small></span>${ic('chev', 14)}</button>
+    <div class="akun-menu" role="menu" hidden>
+      <div class="akun-head"><span class="ava lg">${esc(inisial(u.nama))}</span><div><b>${esc(u.nama)}</b><small>@${esc(u.username)} · ${peran}</small></div></div>
+      ${menuAkun().map(item).join('')}
+    </div>`;
+  const btn = $('.akun-btn', el), mn = $('.akun-menu', el);
+  const luar = e => { if (!el.contains(e.target)) tutup(); };
+  const kunci = e => { if (e.key === 'Escape') { tutup(); btn.focus(); } };
+  const tutup = () => { mn.hidden = true; btn.setAttribute('aria-expanded', 'false'); document.removeEventListener('mousedown', luar); document.removeEventListener('keydown', kunci); };
+  btn.onclick = () => {
+    if (!mn.hidden) return tutup();
+    const md = $('[data-ak="mode"]', mn);   // label mengikuti mode yang sedang aktif
+    if (md) md.innerHTML = modeGelap() ? `${ic('sun')}<span>Mode terang</span>` : `${ic('moon')}<span>${esc((menuAkun().find(m => m[0] === 'mode') || [])[1] || 'Mode gelap')}</span>`;
+    mn.hidden = false; btn.setAttribute('aria-expanded', 'true');
+    document.addEventListener('mousedown', luar); document.addEventListener('keydown', kunci);
+  };
+  $$('[data-ak]', mn).forEach(b => b.onclick = () => { tutup(); jalankanAkun(b.dataset.ak); });
+}
+
+async function jalankanAkun(k) {
+  if (k === 'keluar') { try { await call('logout'); } catch (e) {} return lokalKeluar(false); }
+  if (k === 'sandi') return gantiSandi();
+  if (k === 'profil') return ubahProfil();
+  if (k === 'mode') {
+    const mau = modeGelap() ? 'terang' : 'gelap';
+    modeLokal.set(''); tema(S.brand.tema);                 // lihat mode bawaan aplikasi dulu
+    if (!modeGelap() !== (mau === 'terang')) modeLokal.set(mau);   // simpan hanya bila berbeda dari bawaan
+    tema(S.brand.tema); pasangAkun();
+    return toast(`Mode ${mau} dipakai di perangkat ini.`, 'ok');
+  }
+  if (aksiAkun[k]) return aksiAkun[k]();
+  if (adaHalaman(k)) return nav(k);
+  toast(`Menu akun "${k}" belum dibuat. Tambahkan App.aksiAkun.${k} di JsHalaman.`, 'err');
+}
+
+function ubahProfil() {
+  const u = S.user;
+  const m = openModal({ title: 'Profil saya', html: `<form class="stack" id="f">
+    <div class="akun-head" style="padding:0 0 4px;border:0"><span class="ava lg">${esc(inisial(u.nama))}</span><div><b>${esc(u.nama)}</b><small>@${esc(u.username)} · ${isAdmin() ? 'Admin' : 'Petugas'}</small></div></div>
+    <label class="field"><span>Nama tampilan</span><input name="nama" required maxlength="60" value="${esc(u.nama)}"></label>
+    <label class="field"><span>Username <em>(tidak bisa diubah)</em></span><input value="${esc(u.username)}" readonly></label>
+    <div class="mfoot"><span class="sp"></span><button type="button" class="btn btn-ghost" data-x>Batal</button><button class="btn btn-primary">Simpan</button></div></form>` });
+  m.$('#f').onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const r = await busy($('.btn-primary', m.el), () => call('profil_simpan', fdata(e.target)));
+      S.user.nama = r.nama; pasangAkun(); m.close(); toast('Profil diperbarui.', 'ok');
+    } catch (er) { toast(er.message, 'err'); }
+  };
 }
 
 function nav(p, arg) {
   S.page = p;
   if (S.brand) tema(S.brand.tema);   // buang pratinjau tema yang belum disimpan
   try { history.replaceState(null, '', '#/' + p); } catch (e) {}
-  $$('.nav a').forEach(a => a.classList.toggle('on', a.dataset.p === p));
+  $$('.nav a, .laci-nav a').forEach(a => { a.classList.toggle('on', a.dataset.p === p); if (a.dataset.p === p) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  $$('.akun-menu [data-ak]').forEach(b => b.classList.toggle('on', b.dataset.ak === p));
   const v = $('#view');
   v.innerHTML = '<div class="boot"><div class="spin"></div></div>';
   window.scrollTo(0, 0);
@@ -516,9 +722,11 @@ function gantiSandi() {
 async function pgBerandaBawaan(v) {
   const keys = Object.keys(S.modul);
   const data = await Promise.all(keys.map(k => call('data_list', { modul: k })));
-  v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Halo, ${esc(S.user.nama)} 👋</h2><p class="sub">${esc(S.brand.tagline || '')}</p></div></div>
-    <div class="cards3">${keys.map((k, i) => `<a class="card kpi" href="#/${k}" data-go="${k}" style="text-decoration:none"><small>${esc(S.modul[k].label)}</small><b>${angka(data[i].rows.length)}</b></a>`).join('')}</div></div>`;
+  const H = heroTeks();
+  v.innerHTML = `<section class="hero"><div><h1>${esc(H.judul)}</h1><p class="lead">${esc(H.lead)}</p><p class="sub">Halo, ${esc(S.user.nama)} 👋</p></div><div class="art">${heroArt()}</div></section>
+    <div class="page"><div class="cards3">${keys.map((k, i) => `<a class="card kpi" href="#/${k}" data-go="${k}" style="text-decoration:none"><small>${esc(S.modul[k].label)}</small><b>${angka(data[i].rows.length)}</b></a>`).join('')}</div></div>`;
   $$('[data-go]', v).forEach(a => a.onclick = e => { e.preventDefault(); nav(a.dataset.go); });
+  pasangHero(v);
 }
 
 /* ============================================================
@@ -656,7 +864,8 @@ function formUser(u, after) {
 async function pgPengaturan(v, tab) {
   const d = await call('pengaturan_get');
   Object.keys(d.media || {}).forEach(k => Media.put(k, d.media[k]));
-  const TAB = [['umum', 'Umum'], ['tampilan', 'Tampilan'], ['data', 'Data & Backup'], ['log', 'Log aktivitas']];
+  const TAB = [['umum', 'Umum'], ['tampilan', 'Tampilan'], ['data', 'Data & Backup'], ['log', 'Log aktivitas']]
+    .concat(sawerHtml() ? [['sawer', 'Sawer ♥']] : []);
   tab = tab || store.get('tabSet') || 'umum';
   v.innerHTML = `<div class="page"><div class="head"><div><h2 class="t">Pengaturan</h2><p class="sub">Versi aplikasi ${esc(d.versi)}</p></div></div>
     <div class="tabs" role="tablist">${TAB.map(t => `<button type="button" role="tab" data-t="${t[0]}" class="${t[0] === tab ? 'on' : ''}">${t[1]}</button>`).join('')}</div><div id="tbody"></div></div>`;
@@ -676,6 +885,8 @@ async function pgPengaturan(v, tab) {
       body().innerHTML = `<form id="f" class="card form2" style="max-width:760px">${defs.map(f => fieldHtml(f, d.nilai[f.k], `name="${esc(f.k)}"`, f.k === 'nama_aplikasi' || f.k === 'tagline' ? 'full' : '')).join('')}
         <div class="mfoot"><a class="btn btn-line" href="${esc(d.url_spreadsheet)}" target="_blank" rel="noopener">${ic('ext')} Buka spreadsheet</a><span class="sp"></span><button class="btn btn-primary">Simpan</button></div></form>`;
       $('#f', v).onsubmit = async e => { e.preventDefault(); try { const n = fdata(e.target); await simpan($('.btn-primary', e.target), n); Object.assign(d.nilai, n); } catch (er) { toast(er.message, 'err'); } };
+    } else if (t === 'sawer') {
+      body().innerHTML = `<div class="card" style="max-width:760px">${sawerHtml()}</div>`;
     } else if (t === 'tampilan') {
       const n = d.nilai, cur = { primer: n.tema_primer, latar: n.tema_latar, mode: n.tema_mode };
       body().innerHTML = `<form id="f" class="two">
@@ -688,6 +899,8 @@ async function pgPengaturan(v, tab) {
           </div>
           <div class="field"><span>Logo <em>(PNG/SVG transparan disarankan)</em></span>${imgPickHtml('logo_media', n.logo_media, { logo: 1, maks: 320 })}</div>
           <div class="field"><span>Gambar sampul beranda <em>(opsional, landscape)</em></span>${imgPickHtml('hero_media', n.hero_media, { wide: 1, maks: 1400 })}</div>
+          <label class="field"><span>Judul sampul <em>(kosongkan untuk teks bawaan)</em></span><input name="hero_judul" maxlength="80" value="${esc(n.hero_judul || '')}" placeholder="${esc((S.app.hero || {}).judul || S.brand.nama)}"></label>
+          <label class="field"><span>Teks sampul</span><textarea name="hero_teks" maxlength="240" rows="2" placeholder="${esc((S.app.hero || {}).lead || S.brand.tagline || '')}">${esc(n.hero_teks || '')}</textarea></label>
           <div class="mfoot"><button type="button" class="btn btn-ghost" id="rst">Kembalikan</button><span class="sp"></span><button class="btn btn-primary">Simpan Tampilan</button></div>
         </div>
         <div><div class="preview"><div class="pp"><div id="pvb"></div><div class="sub">Pratinjau langsung</div>
@@ -697,7 +910,7 @@ async function pgPengaturan(v, tab) {
       const f = $('#f', v);
       const now = () => ({ primer: f.tema_primer.value, latar: f.tema_latar.value, mode: f.tema_mode.value });
       const pv = () => {
-        const t2 = now(); if (okHex(t2.primer) && okHex(t2.latar)) tema(t2);
+        const t2 = now(); if (okHex(t2.primer) && okHex(t2.latar)) tema(t2, true);
         const lg = f.logo_media.value;
         Media.get(lg).then(u => { $('#pvb', v).innerHTML = brandHtml({ nama: S.brand.nama, logo: u, ikon: S.brand.ikon }); });
         $$('.sw', v).forEach(b => b.classList.toggle('on', b.dataset.pre === t2.primer + '|' + t2.latar));
@@ -710,8 +923,8 @@ async function pgPengaturan(v, tab) {
         e.preventDefault();
         try {
           const val = fdata(f);
-          const r = await simpan($('.btn-primary', f), { tema_primer: val.tema_primer, tema_latar: val.tema_latar, tema_mode: val.tema_mode, logo_media: val.logo_media, hero_media: val.hero_media }, 'Tampilan disimpan.');
-          Object.assign(d.nilai, { tema_primer: val.tema_primer, tema_latar: val.tema_latar, tema_mode: val.tema_mode }, { logo_media: r.cfg.logo_media, hero_media: r.cfg.hero_media });
+          const r = await simpan($('.btn-primary', f), { tema_primer: val.tema_primer, tema_latar: val.tema_latar, tema_mode: val.tema_mode, logo_media: val.logo_media, hero_media: val.hero_media, hero_judul: val.hero_judul, hero_teks: val.hero_teks }, 'Tampilan disimpan.');
+          Object.assign(d.nilai, { tema_primer: val.tema_primer, tema_latar: val.tema_latar, tema_mode: val.tema_mode, hero_judul: val.hero_judul, hero_teks: val.hero_teks }, { logo_media: r.cfg.logo_media, hero_media: r.cfg.hero_media });
           if (val.logo_media.indexOf('data:') === 0 && r.cfg.logo_media) Media.put(r.cfg.logo_media, val.logo_media);
           if (val.hero_media.indexOf('data:') === 0 && r.cfg.hero_media) Media.put(r.cfg.hero_media, val.hero_media);
           tampilTab('tampilan');
@@ -822,7 +1035,7 @@ async function tabData(el, d, simpan) {
 return {
   mulai, S, $, $$, esc, angka, uang, tgl, tglJam, hariIni, geserHari, iso, ic, P, hue, inisial,
   call, toast, openModal, konfirm, busy, fdata, nav, tema, Media, bacaGambar, imgPickHtml, pasangImgPick,
-  fieldHtml, kontrol, tampil, refMap, kartu, formModul, pgModul, unduhCsv, isAdmin, halaman, kartuInfo, store
+  fieldHtml, kontrol, tampil, refMap, kartu, formModul, pgModul, unduhCsv, isAdmin, halaman, kartuInfo, aksiAkun, store, heroTeks, heroArt, pasangHero
 };
 })();
 </script>
